@@ -89,3 +89,19 @@ resource "aws_instance" "mi_instancia-efs" {
 
   vpc_security_group_ids = [aws_security_group.mi-sg-efs-instancias-14.id] #asignamos el grupo de seguridad a la instancia
 }
+
+# Creamos el sistema de archivos EFS
+resource "aws_efs_file_system" "mi_efs" {
+  creation_token = "mi-efs-terraform"
+
+  tags = {
+    Name = "Mi EFS Terraform"
+  }
+}
+
+# Creamos el Mount Target de EFS asociado al SG de EFS
+resource "aws_efs_mount_target" "mi_mount_target" {
+  file_system_id  = aws_efs_file_system.mi_efs.id
+  subnet_id       = aws_instance.mi_instancia-efs[0].subnet_id
+  security_groups = [aws_security_group.mi-sg-efs-14.id]
+}

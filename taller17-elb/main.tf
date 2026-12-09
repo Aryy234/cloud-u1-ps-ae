@@ -14,7 +14,7 @@ resource "aws_security_group" "mi-sg-ec2" {
   vpc_id      = var.vpc_id
 }
 
-# Crear un security group para el ELB (el ELB no se crea aqui)
+# Crear un security group para el ELB (ALB)
 resource "aws_security_group" "mi-sg-elb" {
   name        = "mi-security-group-terraform-elb"
   description = "grupo de seguridad para mi terraform elb"
@@ -107,5 +107,116 @@ resource "aws_instance" "mi_instancia_elb" {
     Name = "Mi instancia ELB - ${count.index + 1}"
   }
 
-  vpc_security_group_ids = [aws_security_group.mi-sg-ec2.id]
+  vpc_security_group_ids      = [aws_security_group.mi-sg-ec2.id]
+  user_data_replace_on_change = true
+
+  user_data = <<-USERDATA
+    #!/bin/bash
+
+    dnf update -y
+    dnf install -y httpd
+    systemctl enable --now httpd
+
+    # Declarar las variables
+    IP=$(hostname -I)
+    USUARIO=$(whoami)
+    HOSTNAME=$(hostname)
+    FECHA=$(date)
+
+    # Pagina HTML (quitamos las comillas simples de EOF)
+    cat > /var/www/html/index.html <<EOF
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+    <meta charset="UTF-8">
+    <title>Mi primera instancia EC2</title>
+    </head>
+    <body>
+    <h1>Bienvenidos a AWS</h1>
+    <h1>IP: $IP</h1>
+    <h1>Usuario: $USUARIO</h1>
+    <h1>Hostname: $HOSTNAME</h1>
+    <h1>Fecha: $FECHA</h1>
+    </body>
+    </html>
+    EOF
+  USERDATA
+}
+
+# ==========================================================
+# 5. Application Load Balancer (ALB) y Target Group
+# ==========================================================
+
+# Crear el ALB
+resource "aws_lb" "mi_alb" {
+  name = "mi-alb-terraform"
+  # false: balanceador publico, true: balanceador interno
+  internal           = false
+  load_balancer_type = "application"
+  ip_address_type    = "ipv4"
+  security_groups    = [aws_security_group.mi-sg-elb.id]
+  subnets            = var.subnet_ids
+
+  tags = {
+    Name = "mi-alb-terraform"
+  }
+}
+
+# Crear el Target Group
+resource "aws_lb_target_group" "mi_target_group" {
+  name                          = "mi-target-group-terraform"
+  port                          = 80
+  protocol                      = "HTTP"
+  protocol_version              = "HTTP1"
+  target_type                   = "instance"
+  vpc_id                        = var.vpc_id
+  load_balancing_algorithm_type = "round_robin"
+
+  health_check {
+    //habilitar health check para el target group
+    enabled = true
+
+    //protocolo y puerto del health check
+    path                = "/"
+    interval            = 30    //tiempo preguntando si la instancia esta saludable
+    timeout             = 5     //tiempo maximo de espera
+    healthy_threshold   = 2     //numero de respuestas correctas para considerar la instancia saludable (rango AWS: 2-10)
+    unhealthy_threshold = 2     //numero de respuestas incorrectas para considerar la instancia no saludable (rango AWS: 2-10)
+    matcher             = "200" //rango de codigos HTTP que se consideran saludables
+
+  }
+
+  tags = {
+    Name = "mi-target-group-terraform"
+  }
+}
+
+// Asociar las instancias EC2 al Target Group
+resource "aws_lb_target_group_attachment" "mi_target_group_attachment" {
+  count = var.cantidad_instancias
+
+  // Identificador ARN del Target Group que se asociaran a las instancias EC2
+  target_group_arn = aws_lb_target_group.mi_target_group.arn
+
+  // Identificador de la instancia EC2 que se asociara al Target Group
+  target_id = aws_instance.mi_instancia_elb[count.index].id
+
+  // Puerto de la instancia EC2 que se asociara al Target Group
+  port = 80
+}
+
+//Creacion del Listener del ALB para HTTP (puerto 80)
+resource "aws_lb_listener" "mi_listener" {
+
+  // Identificador ARN del ALB que escuchara el Listener
+  load_balancer_arn = aws_lb.mi_alb.arn
+
+  // Puerto y protocolo del Listener
+  port     = 80
+  protocol = "HTTP"
+
+  default_action {
+    type             = "forward" //reenviar el trafico a un Target Group
+    target_group_arn = aws_lb_target_group.mi_target_group.arn
+  }
 }
